@@ -132,10 +132,19 @@ class Gemini:
                         await self.emit("text", value)
                     return value
                 for attempt in range(3):
-                    await g.pace()
+                    if os.getenv("TRUST_CLOUD") == "1":
+                        from .jobs import before_call, current, backoff
+                        if current.get():
+                            await before_call()
+                        else:
+                            await g.pace()
+                    else:
+                        await g.pace()
                     try:
                         value = await self._generate(role, data, schema, model)
                     except errors.APIError as e:
+                        if os.getenv("TRUST_CLOUD") == "1" and current.get() and e.code in (429, 500, 502, 503, 504):
+                            await asyncio.to_thread(backoff, 300 if exhausted(e.details) else (retry_delay(e.details) or 15))
                         if e.code == 429:
                             if exhausted(e.details):
                                 g.blocked, g.reason = time.monotonic() + 300, QUOTA
@@ -166,6 +175,9 @@ class Gemini:
                                 g.cache.popitem(last=False)
                         return value
                     delay = max(delay, 2**attempt)
+                    if os.getenv("TRUST_CLOUD") == "1":
+                        import random
+                        delay += random.randint(1, 3)
                     if self.emit:
                         await self.emit("stage", f"AI service busy. Retrying in {delay} seconds")
                     await asyncio.sleep(delay)

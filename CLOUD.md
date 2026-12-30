@@ -33,3 +33,20 @@ limits still apply. Counting starts with the retained daily data at deployment.
 It excludes other projects and cannot measure provider CPU, storage or transfer.
 Keep all services on free plans with billing disabled. Provider limits may stop
 work earlier. No external queue, worker or scheduled task is required.
+
+## AI scheduling
+
+Cloud chat and refinement persist an owner-scoped PostgreSQL job. A Vercel Queue
+wake-up contains only a random ID. Each worker claims the oldest waiting job
+under a transaction lock. Queue time is separate from the 205-second workflow.
+The limit starts at two and ranges from one to three. Throttling reduces it to
+one, then every three completions restore one slot. AI_RPM defaults to ten.
+Only transient workflow failures qualify for one delayed requeue. Sandbox and
+AI calls retain the existing shared limits, including retries.
+
+Clients can use Prefer respond-async for a 202 job handle. The UI polls the
+private jobs endpoint and keeps the current handle in sessionStorage for reload.
+DELETE cancels the job. Running provider calls may finish, but cancelled workers
+cannot commit. Completion and chat persistence share a transaction. The next
+admission or claim clears expired temporary rows. The legacy chat stream and
+local Docker path remain available. Keep Vercel Hobby and billing disabled.

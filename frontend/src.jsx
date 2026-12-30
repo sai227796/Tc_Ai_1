@@ -91,6 +91,14 @@ function App() {
   effect(() => {
     refresh();
     check();
+    if (import.meta.env.VITE_CLOUD === "1" && sessionStorage.aiJob) {
+      abort.current = new AbortController();
+      busy("Resuming your question");
+      watchJob(sessionStorage.aiJob, abort.current.signal)
+        .then(async key => { await refresh(); select(key); })
+        .catch(e => warn(e.message))
+        .finally(() => { busy(""); write(""); });
+    }
   }, []);
   effect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
@@ -123,6 +131,40 @@ function App() {
       warn(e.message);
     }
   }
+  async function watchJob(id, signal) {
+    sessionStorage.aiJob = id;
+    let retries = 0;
+    try {
+      while (true) {
+        const r = await fetch("/api/jobs/" + id, { signal, cache: "no-store" })
+          .catch(e => { if (signal.aborted) throw e; return null; });
+        if ((!r || r.status >= 500) && retries++ < 5) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(12000, 1000 * 2 ** retries)));
+          continue;
+        }
+        if (!r || r.status >= 500) throw Error("Connection lost. Reload to resume.");
+        if (!r.ok) {
+          sessionStorage.removeItem("aiJob");
+          throw Error("Job unavailable or session expired.");
+        }
+        retries = 0;
+        const state = await r.json();
+        track(state.stages);
+        write(state.partial);
+        if (state.state === "done" || state.state === "error") {
+          sessionStorage.removeItem("aiJob");
+          if (state.state === "error") throw Error(state.result);
+          return state.result;
+        }
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+    } finally {
+      if (signal.aborted) {
+        sessionStorage.removeItem("aiJob");
+        await fetch("/api/jobs/" + id, { method: "DELETE" }).catch(() => {});
+      }
+    }
+  }
   async function send(text = prompt) {
     if (!text.trim() || pending) return;
     let question =
@@ -140,7 +182,9 @@ function App() {
         "POST",
         abort.current.signal,
       );
-      const key = await stream(r, (event, data) =>
+      const key = r.status === 202
+        ? await watchJob((await r.json()).job, abort.current.signal)
+        : await stream(r, (event, data) =>
         event === "stage" ? track((a) => [
           ...(a.at(-1)?.startsWith("Waiting for sandbox") ? a.slice(0, -1) : a),
           data,

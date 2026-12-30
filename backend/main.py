@@ -252,6 +252,12 @@ async def chat(q: Question, request: Request):
         raise HTTPException(422, "Enter a programming question.")
     with Session() as db:
         messages = get(db, q.id).messages if q.id else []
+    if CLOUD:
+        from . import jobs
+        key = await jobs.submit(q)
+        if request.headers.get("prefer") == "respond-async":
+            return JSONResponse({"job":key}, 202)
+        return StreamingResponse(jobs.events(key), media_type="text/event-stream")
     context = conversation_context(messages)
     queue = asyncio.Queue()
 
@@ -260,9 +266,6 @@ async def chat(q: Question, request: Request):
 
     async def work():
         try:
-            if CLOUD:
-                from .execution_queue import progress
-                progress.set(emit)
             async with asyncio.timeout(int(os.getenv("TIME_BUDGET", "240")) + 80):
                 result = await workflow(q, context, emit)
             stamp = datetime.now(timezone.utc).isoformat()
@@ -302,3 +305,11 @@ async def chat(q: Question, request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+if CLOUD:
+    @app.get("/api/jobs/{key}")
+    @app.delete("/api/jobs/{key}")
+    async def job_status(key: str, request: Request):
+        from . import jobs
+        return await asyncio.to_thread(jobs.read, key, request.method == "DELETE")

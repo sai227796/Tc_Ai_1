@@ -1,7 +1,7 @@
 export async function api(path, body, method = body ? "POST" : "GET", signal, progress) {
   const r = await fetch("/api/" + path, {
     method,
-    headers: { "Content-Type": "application/json", ...(path === "execute" && import.meta.env.VITE_CLOUD === "1" ? {Accept: "text/event-stream"} : {}) },
+    headers: { "Content-Type": "application/json", ...(path === "chat" && import.meta.env.VITE_CLOUD === "1" ? {Prefer: "respond-async"} : {}), ...(path === "execute" && import.meta.env.VITE_CLOUD === "1" ? {Accept: "text/event-stream"} : {}) },
     body: JSON.stringify(body),
     signal: signal || AbortSignal.timeout(295000),
   });
