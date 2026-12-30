@@ -10,7 +10,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .agents import Failure, Gemini
 from .instructions import ANALYZE, CONVERSE, TESTS
-from .models import Exercises, Plan, Program, Review, Suite, languages, supported
+from .models import Exercises, Plan, Program, Review, Solution, Suite, languages, supported
 from .verification import evaluate, execute
 
 
@@ -88,6 +88,24 @@ async def practice(ai, context, p, history, emit):
         answer += f"\n\nOnly {len(items)} distinct exercises were returned."
     await emit("text", answer)
     return answer
+
+
+def original_candidate(prompt, plan):
+    """Only run an explicitly requested single, language-labelled code block."""
+    if plan.intent not in {"debug", "verify", "generate"} or plan.language not in supported:
+        return None
+    parts = prompt.split("```")
+    if len(parts) != 3 or not re.search(
+        r"^\s*(?:please\s+)?(?:test|run)\s+(?:(?:my|the|this|original|provided|submitted|broken|exact|code|program|solution|version)\s+)*first\b",
+        parts[0], re.I
+    ):
+        return None
+    tag, _, source = parts[1].strip().partition("\n")
+    lang = {"py":"python", "js":"javascript", "cpp":"c++"}.get(tag.strip().lower(), tag.strip().lower())
+    if lang != plan.language.lower() or not source.strip() or len(source)>60000:
+        return None
+    return Solution(code=source, explanation="Original program supplied for testing.",
+                    time="Not assessed", space="Not assessed", sample="")
 
 
 async def workflow(q, history, emit):
@@ -199,6 +217,11 @@ async def workflow(q, history, emit):
         }
 
     async def generate(s):
+        if not rounds:
+            original = original_candidate(q.prompt, s["plan"])
+            if original:
+                await emit("stage", "Testing your original program before correction")
+                return {**s, "sol": original}
         await emit(
             "stage",
             "Student Agent · refining solution"

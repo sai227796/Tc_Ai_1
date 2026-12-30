@@ -8,3 +8,4 @@ langgraph
 pytest
 python-dotenv
 httpx
+httpx2>=2.6,<3

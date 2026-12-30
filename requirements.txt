@@ -7,4 +7,5 @@ google-genai
 langgraph
 python-dotenv
 httpx
+httpx2>=2.6,<3
 vercel-sandbox==1.5.1

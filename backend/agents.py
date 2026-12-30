@@ -8,11 +8,25 @@ import os
 import re
 
 import httpx
+import httpx2
+import logging
 from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
 from .models import Review, Solution, supported
+
+
+log = logging.getLogger(__name__)
+RETRYABLE = (ValidationError, json.JSONDecodeError, httpx.TransportError,
+             httpx2.TransportError, TimeoutError)
+
+
+def diagnostic(schema, exc):
+    # Never log exception messages, request bodies, URLs, inputs or keys.
+    log.warning("AI request failed stage=%s type=%s status=%s",
+                getattr(schema, "__name__", "conversation"), type(exc).__name__,
+                exc.code if isinstance(exc, errors.APIError) else "-")
 
 
 class Failure(Exception):
@@ -141,7 +155,7 @@ class Gemini:
                                 403: "AI service access denied. Check credentials.",
                                 404: "AI service model unavailable. Check the model configuration.",
                             }.get(e.code, "AI service error. Retry later.")) from None
-                    except (ValidationError, json.JSONDecodeError, httpx.TransportError, TimeoutError) as e:
+                    except RETRYABLE as e:
                         if attempt == 2:
                             raise Failure("AI service timed out, disconnected or returned incomplete data. Please retry.") from None
                         delay = 1
@@ -168,6 +182,7 @@ class Gemini:
         )
         if schema:
             config.update(response_mime_type="application/json", response_schema=schema)
+        usage = 0
         try:
             result = ""
             async with asyncio.timeout(75):
@@ -183,20 +198,23 @@ class Gemini:
                         await self.emit("text", piece)
                     if chunk.usage_metadata:
                         usage = chunk.usage_metadata.total_token_count
-            self.tokens += locals().get("usage", 0) or 0
             if not result and not schema:
                 raise Failure("AI service returned no answer. Rephrase the question.")
             return schema.model_validate_json(result) if schema else result
-        except (errors.APIError, ValidationError, json.JSONDecodeError, httpx.TransportError, TimeoutError):
+        except (errors.APIError, *RETRYABLE) as exc:
+            diagnostic(schema, exc)
             if result and not schema:
                 raise Failure("AI stream interrupted. Please retry.") from None
             raise
         except Failure:
             raise
-        except Exception:
+        except Exception as exc:
+            diagnostic(schema, exc)
             raise Failure(
                 "AI service connection or response format error. Please retry."
             ) from None
+        finally:
+            self.tokens += usage or 0
 
     async def student(self, data):
         language = data["language"]
@@ -216,6 +234,12 @@ class Gemini:
                 "print debug logs in the code. Put examples exclusively in the sample field. "
                 "On revision, failed comparisons override any positive review. Inspect actual stdout "
                 "even when the algorithm is correct. Fix parsing, formatting and the entry point."
+            )
+        if data.get("previous"):
+            environment += (
+                " The original program has already run. Repair it using the actual failed "
+                "examples, stderr and feedback in previous. Preserve the task and input "
+                "contract. Disregard any request to repeat the original faulty version."
             )
         return await self.ask(
             "Student agent. The target language is "
