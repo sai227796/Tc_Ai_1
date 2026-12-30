@@ -37,7 +37,7 @@ work earlier. No external queue, worker or scheduled task is required.
 ## AI scheduling
 
 Cloud chat and refinement persist an owner-scoped PostgreSQL job. A Vercel Queue
-wake-up contains only a random ID. Each worker claims the oldest waiting job
+wake-up contains a random ID and server authentication proof. Each worker claims the oldest waiting job
 under a transaction lock. Queue time is separate from the 205-second workflow.
 The limit starts at two and ranges from one to three. Throttling reduces it to
 one, then every three completions restore one slot. AI_RPM defaults to ten.

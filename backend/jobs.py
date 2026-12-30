@@ -273,7 +273,7 @@ async def submit(q):
     key = await asyncio.to_thread(enqueue, q)
     for attempt in range(3):
         try:
-            await send(TOPIC, {"wake":key}, idempotency_key=key, retention=2100)
+            await send(TOPIC, {"wake":key, "proof":cloud.sign("worker:"+key, os.environ["DEMO_PASSWORD_SHA256"])}, idempotency_key=key, retention=2100)
             return key
         except Exception:
             if attempt < 2:

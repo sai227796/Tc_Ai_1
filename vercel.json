@@ -7,9 +7,23 @@
     "api/index.py": {
       "maxDuration": 300,
       "includeFiles": "sandbox/inside.py"
+    },
+    "api/worker.py": {
+      "maxDuration": 300,
+      "includeFiles": "sandbox/inside.py",
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "trustcode-ai-jobs"
+        }
+      ]
     }
   },
   "rewrites": [
+    {
+      "source": "/api/worker",
+      "destination": "/api/worker"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
