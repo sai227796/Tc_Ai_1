@@ -1,0 +1,10 @@
+node_modules
+dist
+*.png
+
+.env*
+*.log
+*.mjs.test
+*-test.mjs
+test.mjs
+check-analytics.mjs

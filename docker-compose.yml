@@ -1,0 +1,63 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U postgres"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  image:
+    image: trustcode-runner
+    build: ./sandbox
+    entrypoint: ["/bin/true"]
+    network_mode: none
+  runner:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: service
+    environment:
+      RUNNER_TOKEN: ${RUNNER_TOKEN:?Set RUNNER_TOKEN}
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    depends_on: [image]
+    networks: [execution]
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: api
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:?Set RUNNER_TOKEN}
+      AI_RPM: ${AI_RPM:-10}
+      AI_CACHE_SECONDS: ${AI_CACHE_SECONDS:-120}
+      TOKEN_BUDGET: ${TOKEN_BUDGET:-45000}
+      TIME_BUDGET: ${TIME_BUDGET:-240}
+      EASY: ${EASY:-2}
+      MEDIUM: ${MEDIUM:-3}
+      HARD: ${HARD:-5}
+      CONFIDENCE: ${CONFIDENCE:-85}
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db/postgres
+      RUNNER: http://runner:8091
+      SEMANTICS: "0"
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [default,execution]
+    depends_on:
+      db:
+        condition: service_healthy
+      runner:
+        condition: service_started
+  web:
+    build: ./frontend
+    ports: ["127.0.0.1:5173:5173"]
+    depends_on: [api]
+networks:
+  execution:
+    internal: true
+volumes:
+  pgdata:
