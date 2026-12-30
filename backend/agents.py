@@ -185,6 +185,10 @@ class Gemini:
         usage = 0
         try:
             result = ""
+            if os.getenv("TRUST_CLOUD") == "1":
+                from .quota import reserve
+                if not await reserve("ai", 1):
+                    raise Failure("AI usage limit reached. Try again later.")
             async with asyncio.timeout(75):
                 stream = await self.client.models.generate_content_stream(
                     model=model,

@@ -41,7 +41,7 @@ recent = collections.deque()
 @app.middleware("http")
 async def guard(req: Request, call_next):
     if CLOUD:
-        if req.method != "GET":
+        if req.method != "GET" and req.url.path != "/api/session":
             now = time.monotonic()
             while recent and recent[0] < now - 60:
                 recent.popleft()
@@ -49,7 +49,7 @@ async def guard(req: Request, call_next):
                 return JSONResponse({"detail":"Please retry in a minute."},429,headers={"Cache-Control":"private, no-store"})
             recent.append(now)
         return await cloud.protect(req, call_next)
-    if req.method != "GET":
+    if req.method != "GET" and req.url.path != "/api/session":
         origin = req.headers.get("origin")
         if origin and origin not in {
             f"http://{h}:{p}" for h in ("localhost", "127.0.0.1") for p in (5173, 8000)
@@ -134,7 +134,7 @@ def analytics():
 
 
 def get(db, id):
-    if CLOUD and not id.startswith(cloud.scope.get()):
+    if CLOUD and (not cloud.scope.get() or not id.startswith(cloud.scope.get())):
         raise HTTPException(404,"Conversation not found")
     chat = db.get(Conversation, id)
     if not chat:

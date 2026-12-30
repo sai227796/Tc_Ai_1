@@ -55,18 +55,26 @@ async def authorize(req, next_handler):
     origin = req.headers.get("origin")
     if origin and origin != "https://" + req.headers.get("host", ""):
         return JSONResponse({"detail":"Invalid origin"},403)
-    if req.url.path == "/api/login" and req.method == "POST":
-        password = await req.body()
-        if len(password) > 512 or not key or not secrets.compare_digest(hashlib.sha256(password).hexdigest(),key):
-            return JSONResponse({"detail":"Invalid demo password"},401)
-        current = req.cookies.get(cookie, "")
-        token = secrets.token_hex(16) + "." + str(int(time.time()) + lifetime)
+    if req.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        return JSONResponse({"detail":"Invalid origin"},403)
+    if not key:
+        return JSONResponse({"detail":"Session service unavailable."},503)
+    if req.url.path == "/api/session" and req.method == "POST":
         response = JSONResponse({"ok":True})
-        response.set_cookie(cookie, current if signed_in(req,key) else token+"."+sign(token,key),
-                            secure=True, httponly=True, samesite="strict", max_age=lifetime)
+        if not signed_in(req,key):
+            token = secrets.token_hex(16) + "." + str(int(time.time()) + lifetime)
+            response.set_cookie(cookie, token+"."+sign(token,key), secure=True,
+                                httponly=True, samesite="strict", max_age=lifetime)
         return response
     if not signed_in(req,key):
-        return JSONResponse({"detail":"Sign in to access this demo."},401)
+        return JSONResponse({"detail":"Session expired. Reload to start a new session."},401)
+    if req.method not in ("GET","HEAD") and int(req.headers.get("content-length") or 0)>400000:
+        return JSONResponse({"detail":"Request too large."},413)
+    if req.method == "POST":
+        from .quota import admit
+        if not await admit(req, key, scope.get()):
+            return JSONResponse({"detail":"Shared or browser usage limit reached. Try later."},
+                                429,headers={"Retry-After":"60"})
     if req.url.path in ("/api/chat", "/api/refine", "/api/review") and not os.getenv("GEMINI_API_KEY"):
         return JSONResponse({"detail":"AI is awaiting server configuration. The code playground is available."},503)
     if req.url.path.startswith(("/api/chat","/api/refine","/api/history","/api/analytics")):
@@ -86,6 +94,9 @@ async def execute(program):
         return {"error":"Independent execution unavailable. No tests ran."}
     harness = (Path(__file__).parent.parent / "sandbox" / "inside.py").read_text()
     cases = program.cases or [Case()]
+    from .quota import reserve
+    if not await reserve("sandbox", len(cases)):
+        return {"error":"Sandbox usage limit reached. No tests ran."}
     slots = asyncio.Semaphore(3)
     async def run_case(case):
         try:
