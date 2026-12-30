@@ -87,17 +87,23 @@ async def authorize(req, next_handler):
     return await next_handler(req)
 
 async def execute(program):
-    from vercel import sandbox
     from .models import Case, supported
     snapshot = os.environ.get("COMPILER_SNAPSHOT")
     if program.language not in supported:
         return {"error":"Independent execution unavailable. No tests ran."}
     harness = (Path(__file__).parent.parent / "sandbox" / "inside.py").read_text()
     cases = program.cases or [Case()]
-    from .quota import reserve
-    if not await reserve("sandbox", len(cases)):
-        return {"error":"Sandbox usage limit reached. No tests ran."}
-    slots = asyncio.Semaphore(3)
+    from .execution_queue import schedule
+
+    async def run():
+        return await run_cases(program, cases, harness, snapshot)
+    return await schedule(len(cases), run)
+
+
+async def run_cases(program, cases, harness, snapshot):
+    from vercel import sandbox
+    from .execution_queue import PARALLEL_CASES
+    slots = asyncio.Semaphore(PARALLEL_CASES)
     async def run_case(case):
         try:
             packages = {"Python":"python3-pytest","C":"gcc libc6-dev","C++":"g++","Java":"openjdk-17-jdk-headless","JavaScript":""}

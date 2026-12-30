@@ -161,8 +161,34 @@ def delete(id: str):
 @app.post("/api/execute")
 @app.post("/api/verify")
 @app.post("/api/custom-tests")
-async def run(p: Program):
-    return await execute(p)
+async def run(p: Program, request: Request):
+    if not CLOUD or request.headers.get("accept") != "text/event-stream":
+        return await execute(p)
+    from .execution_queue import progress
+    queue = asyncio.Queue()
+
+    async def emit(event, data):
+        await queue.put({"event": event, "data": data})
+
+    async def work():
+        progress.set(emit)
+        try:
+            await emit("done", await execute(p))
+        except Exception:
+            await emit("error", "Sandbox unavailable.")
+
+    async def events():
+        task = asyncio.create_task(work())
+        try:
+            while True:
+                obj = await queue.get()
+                yield "data: " + json.dumps(obj) + "\n\n"
+                if obj["event"] != "stage":
+                    break
+        finally:
+            task.cancel()
+
+    return StreamingResponse(events(), media_type="text/event-stream")
 
 
 @app.post("/api/review")
@@ -234,6 +260,9 @@ async def chat(q: Question, request: Request):
 
     async def work():
         try:
+            if CLOUD:
+                from .execution_queue import progress
+                progress.set(emit)
             async with asyncio.timeout(int(os.getenv("TIME_BUDGET", "240")) + 80):
                 result = await workflow(q, context, emit)
             stamp = datetime.now(timezone.utc).isoformat()

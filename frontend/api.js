@@ -1,7 +1,7 @@
-export async function api(path, body, method = body ? "POST" : "GET", signal) {
+export async function api(path, body, method = body ? "POST" : "GET", signal, progress) {
   const r = await fetch("/api/" + path, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(path === "execute" && import.meta.env.VITE_CLOUD === "1" ? {Accept: "text/event-stream"} : {}) },
     body: JSON.stringify(body),
     signal: signal || AbortSignal.timeout(295000),
   });
@@ -11,6 +11,8 @@ export async function api(path, body, method = body ? "POST" : "GET", signal) {
       typeof msg === "string" ? msg : "Check your input or backend connection.",
     );
   }
+  if (path === "execute" && r.headers.get("content-type")?.includes("text/event-stream"))
+    return stream(r, (_, data) => progress?.(data));
   return path === "chat" ? r : r.json();
 }
 export async function stream(r, receive) {

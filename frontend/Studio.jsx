@@ -121,6 +121,7 @@ export default function Studio({
     [expected, expect] = useState(program.expected || ""),
     [fn, func] = useState(""),
     [result, show] = useState(null),
+    [status, setStatus] = useState(""),
     [running, busy] = useState(false),
     [copy, copied] = useState(false),
     [compare, check] = useState(program.compare || false);
@@ -140,6 +141,7 @@ export default function Studio({
     },
   };
   async function run() {
+    setStatus("");
     busy(true);
     show(null);
     try {
@@ -149,7 +151,7 @@ export default function Studio({
           code,
           function: l === "Python" ? fn : "",
           cases: [{ input, expected: compare || expected ? expected : null }],
-        }),
+        }, "POST", undefined, setStatus),
       );
     } catch (e) {
       show({ error: e.message });
@@ -175,7 +177,7 @@ export default function Studio({
         }
       >
         <Play />
-        {running ? "Running…" : m ? "Run in playground" : "Run Code"}
+        {running ? (status || "Running…") : m ? "Run in playground" : "Run Code"}
       </button>
       <button onClick={() => ask("Optimize this " + l + " code:\n" + code)}>
         Optimize

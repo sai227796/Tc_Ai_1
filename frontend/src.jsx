@@ -141,7 +141,10 @@ function App() {
         abort.current.signal,
       );
       const key = await stream(r, (event, data) =>
-        event === "stage" ? track((a) => [...a, data]) : write((a) => a + data),
+        event === "stage" ? track((a) => [
+          ...(a.at(-1)?.startsWith("Waiting for sandbox") ? a.slice(0, -1) : a),
+          data,
+        ]) : write((a) => a + data),
       );
       await refresh();
       select(key);
@@ -469,7 +472,7 @@ function BrowserSession() {
     fetch("/api/session", { method: "POST", cache: "no-store" })
       .then(r => grant(r.ok)).catch(() => grant(false));
   }, []);
-  if (access === null) return <p>Connecting to TrustCode AI…</p>;
+  if (access === null) return <p>Connecting to TrustCode AIâ€¦</p>;
   if (access) return <App />;
   return <p role="alert">Unable to start a session. <button onClick={() => location.reload()}>Retry</button></p>;
 }
