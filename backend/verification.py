@@ -8,6 +8,9 @@ runner = os.getenv("RUNNER", "http://127.0.0.1:8091")
 
 
 async def execute(program):
+    if os.getenv("TRUST_CLOUD") == "1":
+        from .cloud import execute as cloud_execute
+        return await cloud_execute(program)
     if program.language not in supported:
         return {"error": "Code Generated — Independent Verification Not Available"}
     try:

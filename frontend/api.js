@@ -3,7 +3,7 @@ export async function api(path, body, method = body ? "POST" : "GET", signal) {
     method,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: signal || AbortSignal.timeout(180000),
+    signal: signal || AbortSignal.timeout(295000),
   });
   if (!r.ok) {
     let msg = (await r.json().catch(() => ({}))).detail;

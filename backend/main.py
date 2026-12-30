@@ -3,6 +3,9 @@ import collections
 import json
 import os
 import time
+import uuid
+from . import cloud
+CLOUD = os.getenv('TRUST_CLOUD') == '1'
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -29,7 +32,7 @@ from .workflow import workflow
 
 app = FastAPI(title="TrustCode AI")
 app.add_middleware(
-    TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "api", "testserver"]
+    TrustedHostMiddleware, allowed_hosts=["*.vercel.app"] if CLOUD else ["localhost", "127.0.0.1", "api", "testserver"]
 )
 app.add_middleware(GZipMiddleware, minimum_size=2048, compresslevel=4)
 recent = collections.deque()
@@ -37,6 +40,15 @@ recent = collections.deque()
 
 @app.middleware("http")
 async def guard(req: Request, call_next):
+    if CLOUD:
+        if req.method != "GET":
+            now = time.monotonic()
+            while recent and recent[0] < now - 60:
+                recent.popleft()
+            if len(recent) >= 30:
+                return JSONResponse({"detail":"Please retry in a minute."},429)
+            recent.append(now)
+        return await cloud.protect(req, call_next)
     if req.method != "GET":
         origin = req.headers.get("origin")
         if origin and origin not in {
@@ -65,6 +77,10 @@ async def database_error(request, exc):
 
 @app.get("/api/health")
 async def health():
+    if CLOUD:
+        return dict(gemini=bool(os.getenv("GEMINI_API_KEY")),cloud=True,docker=False,
+                    execution="on-demand",semantic=False,
+                    database="postgresql" if os.getenv("DATABASE_URL") else "unavailable")
     ready = False
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=5) as c:
@@ -92,13 +108,13 @@ def langs():
 @app.get("/api/history")
 def history():
     with Session() as db:
-        return db.query(Conversation).order_by(Conversation.updated.desc()).all()
+        return db.query(Conversation).filter(Conversation.id.startswith(cloud.scope.get())).order_by(Conversation.updated.desc()).all()
 
 
 @app.get("/api/analytics")
 def analytics():
     with Session() as db:
-        messages = db.query(Conversation.messages).order_by(Conversation.updated.desc()).all()
+        messages = db.query(Conversation.messages).filter(Conversation.id.startswith(cloud.scope.get())).order_by(Conversation.updated.desc()).all()
     return [
         dict(
             date=m["date"],
@@ -118,6 +134,8 @@ def analytics():
 
 
 def get(db, id):
+    if CLOUD and not id.startswith(cloud.scope.get()):
+        raise HTTPException(404,"Conversation not found")
     chat = db.get(Conversation, id)
     if not chat:
         raise HTTPException(404, "Conversation no longer exists")
@@ -220,7 +238,7 @@ async def chat(q: Question, request: Request):
                 result = await workflow(q, context, emit)
             stamp = datetime.now(timezone.utc).isoformat()
             with Session() as db:
-                item = get(db, q.id) if q.id else Conversation(title=q.prompt[:55])
+                item = get(db, q.id) if q.id else Conversation(id=cloud.scope.get()+uuid.uuid4().hex,title=q.prompt[:55])
                 item.messages = (item.messages or []) + [
                     dict(prompt=q.prompt, date=stamp, **result)
                 ]

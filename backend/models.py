@@ -13,7 +13,7 @@ languages = "Python Java C C++ JavaScript TypeScript C# Go Rust PHP Ruby Kotlin 
 supported = languages[:5]
 Base = declarative_base()
 engine = create_engine(
-    os.getenv("DATABASE_URL", "sqlite:///trust.db"), pool_pre_ping=True
+    (os.getenv("DATABASE_URL") or "sqlite:///trust.db").replace("postgres://","postgresql+psycopg://",1).replace("postgresql://","postgresql+psycopg://",1), pool_pre_ping=True
 )
 Session = sessionmaker(engine, expire_on_commit=False)
 

@@ -235,7 +235,7 @@ async def workflow(q, history, emit):
             await emit(
                 "stage",
                 ("Re-executing" if rounds else "Executing")
-                + f" {len(s['tests'])} tests in Docker",
+                + f" {len(s['tests'])} tests in the isolated sandbox",
             )
         run = (
             await execute(

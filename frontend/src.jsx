@@ -404,12 +404,12 @@ function App() {
                       AI assistant ·{" "}
                       {health.gemini
                         ? "Key configured"
-                        : "Set the API key in .env and restart"}
+                        : health.cloud ? "Awaiting private server configuration" : "Set the API key in .env and restart"}
                     </p>
                     <p>Database · {health.database || "Unavailable"}</p>
                     <p>
-                      Docker execution ·{" "}
-                      {health.docker ? "Ready" : "Unavailable"}
+                      Isolated execution ·{" "}
+                      {health.cloud ? "On demand" : health.docker ? "Ready" : "Unavailable"}
                     </p>
                     <p>
                       Semantic comparison ·{" "}
@@ -430,7 +430,7 @@ function App() {
                   <>
                     <p>
                       TrustCode AI pairs a Student Agent with a Tutor Agent. A
-                      separate Docker service checks supported programs against
+                      separate sandbox checks supported programs against
                       test cases. AI expectations can be wrong.
                     </p>
                     <p>
@@ -463,4 +463,30 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+function Demo() {
+  const [access, grant] = state(null);
+  const [error, fail] = state("");
+  effect(() => {
+    fetch("/api/health").then(r => grant(r.ok)).catch(() => grant(false));
+  }, []);
+  if (access === null) return <p>Connecting to TrustCode AI…</p>;
+  if (access) return <App />;
+  return <main style={{display:"grid",placeItems:"center",height:"100dvh"}}>
+    <form style={{width:"min(90vw,360px)",display:"grid",gap:18}} onSubmit={async e=>{
+      e.preventDefault();
+      try {
+        const r=await fetch("/api/login",{method:"POST",body:e.target.password.value.trim()});
+        if (r.ok) grant(true);
+        else fail(r.status===401?"Check your demo password.":"Service unavailable. Please retry.");
+      } catch {fail("Check your connection.")}
+    }}>
+      <h1>TrustCode AI</h1>
+      <label htmlFor="password">Private demo password</label>
+      <input id="password" name="password" type="password" autoComplete="current-password" required style={{padding:14,borderRadius:10,border:"1px solid #8692ab"}}/>
+      <button style={{background:"#5144d8",color:"white",padding:14,borderRadius:10}}>Open workspace</button>
+      <p role="alert">{error}</p>
+      <small>Chat history is private to this browser session for 12 hours.</small>
+    </form>
+  </main>;
+}
+createRoot(document.getElementById("root")).render(import.meta.env.VITE_CLOUD === "1" ? <Demo /> : <App />);

@@ -1,0 +1,112 @@
+"""Private, per-browser demo sessions and disposable offline code execution."""
+import asyncio
+from contextvars import ContextVar
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import time
+from functools import lru_cache
+from fastapi.responses import JSONResponse
+
+scope = ContextVar("scope", default="")
+cookie = "__Host-trust"
+lifetime = 12 * 3600
+
+def sign(value, key):
+    return hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
+
+def signed_in(req, key):
+    raw = req.cookies.get(cookie, "")
+    token, _, mac = raw.rpartition(".")
+    if not key or not token.isascii() or not mac.isascii() or not secrets.compare_digest(sign(token, key), mac):
+        return False
+    prefix, _, expiry = token.partition(".")
+    if not expiry.isdigit() or int(expiry) <= time.time():
+        return False
+    scope.set(prefix + "-")
+    return True
+
+@lru_cache
+def initialize():
+    from .models import Base, engine
+    Base.metadata.create_all(engine)
+
+async def protect(req, next_handler):
+    key = os.getenv("DEMO_PASSWORD_SHA256", "")
+    origin = req.headers.get("origin")
+    if origin and origin != "https://" + req.headers.get("host", ""):
+        return JSONResponse({"detail":"Invalid origin"},403)
+    if req.url.path == "/api/login" and req.method == "POST":
+        password = (await req.body())[:512]
+        if not key or not secrets.compare_digest(hashlib.sha256(password).hexdigest(),key):
+            return JSONResponse({"detail":"Invalid demo password"},401)
+        current = req.cookies.get(cookie, "")
+        token = secrets.token_hex(16) + "." + str(int(time.time()) + lifetime)
+        response = JSONResponse({"ok":True})
+        response.set_cookie(cookie, current if signed_in(req,key) else token+"."+sign(token,key),
+                            secure=True, httponly=True, samesite="strict", max_age=lifetime)
+        return response
+    if not signed_in(req,key):
+        return JSONResponse({"detail":"Sign in to access this demo."},401)
+    if req.url.path in ("/api/chat", "/api/refine", "/api/review") and not os.getenv("GEMINI_API_KEY"):
+        return JSONResponse({"detail":"AI is awaiting server configuration. The code playground is available."},503)
+    if req.url.path.startswith(("/api/chat","/api/refine","/api/history","/api/analytics")):
+        if not os.getenv("DATABASE_URL"):
+            return JSONResponse({"detail":"Cloud database is not connected yet. The code playground is available."},503)
+        try:
+            await asyncio.to_thread(initialize)
+        except Exception:
+            return JSONResponse({"detail":"Database setup failed. Check connection."},503)
+    response = await next_handler(req)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+async def execute(program):
+    from vercel import sandbox
+    from .models import Case, supported
+    snapshot = os.environ.get("COMPILER_SNAPSHOT")
+    if program.language not in supported:
+        return {"error":"Independent execution unavailable. No tests ran."}
+    harness = (Path(__file__).parent.parent / "sandbox" / "inside.py").read_text()
+    cases = program.cases or [Case()]
+    slots = asyncio.Semaphore(3)
+    async def run_case(case):
+        try:
+            packages = {"Python":"python3-pytest","C":"gcc libc6-dev","C++":"g++","Java":"openjdk-17-jdk-headless","JavaScript":""}
+            setup = packages[program.language] if not snapshot else ""
+            async with slots, asyncio.timeout(110):
+                async with sandbox.create_sandbox(
+                    source=sandbox.SnapshotSource(snapshot_id=snapshot) if snapshot else None,
+                    execution_time_limit=100 if setup else 25, persistent=False,
+                    network_policy=None if setup else sandbox.NetworkPolicy.deny_all(), region="iad1",
+                ) as vm:
+                    if setup:
+                        # Only fixed OS packages run before egress is disabled.
+                        await vm.run_command("/bin/sh", ["-c", "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + setup], sudo=True, check=True,kill_after=70)
+                        await vm.update_network_policy(sandbox.NetworkPolicy.deny_all())
+                    data = json.dumps(dict(language=program.language, code=program.code,
+                        input=case.input, function=program.function)).encode()
+                    result = await vm.run_command("/usr/bin/setpriv", [
+                        "--reuid=nobody","--regid=nogroup","--clear-groups","--no-new-privs",
+                        "/usr/bin/env","-i","HOME=/tmp","PATH=/usr/local/bin:/usr/bin:/bin",
+                        "/usr/bin/python3","-I","-c", harness], cwd="/tmp",sudo=True,
+                        capture_output=True,input=data,kill_after=18)
+                    if result.returncode:
+                        raise RuntimeError("Harness failure")
+                    row=json.loads(result.stdout)
+                    passed=False if row["error"] else None if case.expected is None else (
+                        row["actual"].rstrip()==case.expected.rstrip())
+                    return dict(**case.model_dump(),**row,passed=passed)
+        except Exception as exc:
+            print("Sandbox failure",type(exc).__name__,getattr(exc,"status_code",None),flush=True)
+            return None
+    results = await asyncio.gather(*(run_case(c) for c in cases))
+    if None in results:
+        # Keep the ordered prefix so expected sources never shift.
+        return dict(rows=results[:results.index(None)],syntax=False,
+                    error="Cloud execution interrupted. Missing results are unverified.")
+    rows = results
+    return dict(rows=rows,syntax=all(r["syntax"] for r in rows),warnings=rows[0]["warnings"])

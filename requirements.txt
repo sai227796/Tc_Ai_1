@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+sqlalchemy
+alembic
+psycopg[binary]
+google-genai
+langgraph
+python-dotenv
+httpx
+vercel-sandbox==1.5.1
