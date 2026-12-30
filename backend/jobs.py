@@ -256,7 +256,7 @@ async def perform(claimed):
         return False
     except (Failure, TimeoutError) as exc:
         message = str(exc) or "Generation timed out. Try a smaller task."
-        temporary = any(x in message.lower() for x in ("timed out","disconnected","rate limit","service error"))
+        temporary = any(x in message.lower() for x in ("timed out","disconnected"))
         if temporary:
             await asyncio.to_thread(backoff, 12)
         return await asyncio.to_thread(fail, ref, message, temporary)

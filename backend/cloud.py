@@ -72,11 +72,22 @@ async def authorize(req, next_handler):
         return JSONResponse({"detail":"Request too large."},413)
     if req.method == "POST":
         from .quota import admit
-        if not await admit(req, key, scope.get()):
+        try:
+            admitted = await admit(req, key, scope.get())
+        except Exception:
+            return JSONResponse({"detail":"Usage accounting unavailable. Try again shortly."},503)
+        if not admitted:
             return JSONResponse({"detail":"Shared or browser usage limit reached. Try later."},
                                 429,headers={"Retry-After":"60"})
     if req.url.path in ("/api/chat", "/api/refine", "/api/review") and not os.getenv("GEMINI_API_KEY"):
         return JSONResponse({"detail":"AI is awaiting server configuration. The code playground is available."},503)
+    if req.method=="POST" and req.url.path.rstrip("/") in ("/api/chat","/api/refine","/api/review"):
+        from .quota import ai_guard, Limit
+        try:
+            await ai_guard()
+        except Limit as exc:
+            headers = {"Retry-After":str(max(1,exc.reset-int(time.time())))} if exc.reset else {}
+            return JSONResponse({"detail":str(exc)},exc.status,headers=headers)
     if req.url.path.startswith(("/api/chat","/api/refine","/api/history","/api/analytics")):
         if not os.getenv("DATABASE_URL"):
             return JSONResponse({"detail":"Cloud database is not connected yet. The code playground is available."},503)

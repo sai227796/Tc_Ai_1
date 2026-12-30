@@ -112,3 +112,7 @@ class Suite(BaseModel):
 class Review(BaseModel):
     ok: bool
     feedback: str
+
+
+class Draft(Plan):
+    solution: Solution | None = None

@@ -121,6 +121,7 @@ def analytics():
             language=m["language"],
             difficulty=m["difficulty"],
             tokens=m["tokens"],
+            api_calls=m.get("api_calls"),
             prompt=m["prompt"][:100],
             rounds=[
                 {k: r[k] for k in ("passed", "total", "score", "status")}

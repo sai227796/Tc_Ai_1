@@ -66,6 +66,40 @@ def exhausted(details):
     )
 
 
+def provider_block(details, now):
+    """Respect actual RetryInfo. Daily provider windows use Pacific time."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    entries = details.get("error", details).get("details", []) if isinstance(details,dict) else []
+    daily = any("perday" in v.get("quotaId","").lower()
+                for entry in entries or [] for v in entry.get("violations",[]))
+    if daily:
+        local = datetime.fromtimestamp(now, ZoneInfo("America/Los_Angeles"))
+        return int((local+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+    if exhausted(details):
+        return None
+    for entry in entries or []:
+        value = re.fullmatch(r"(\d+(?:\.\d+)?)s",str(entry.get("retryDelay","")))
+        if value:
+            return now + math.ceil(float(value[1])) + 1
+    return None
+
+
+async def provider_limit(details):
+    from .quota import Limit, cooldown
+    now = int(time.time())
+    reset = provider_block(details, now)
+    # Without an advertised reset, use a local cooldown without inventing provider timing.
+    try:
+        await asyncio.to_thread(cooldown,reset or now+(300 if exhausted(details) else 60))
+    except Exception:
+        print("AI cooldown storage unavailable",flush=True)
+    message = "AI provider quota exhausted." if exhausted(details) else "AI provider is limiting requests."
+    if not reset:
+        message += " No reset time was supplied."
+    return Failure(str(Limit(message, reset)))
+
+
 class Gate:
     def __init__(self):
         self.lock = asyncio.Lock()
@@ -107,11 +141,15 @@ class Gemini:
         ).aio
         self.emit = emit
         self.tokens = 0
+        self.calls = 0
 
     async def ask(self, role, data, schema=None):
         g = gate()
         model = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-        fallback = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
+        cloud = os.getenv("TRUST_CLOUD") == "1"
+        fallback = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite" if cloud else "").strip()
+        if cloud and fallback not in {"gemini-3.1-flash-lite","gemini-3.5-flash-lite"}:
+            fallback = ""
         digest = hashlib.sha256(json.dumps([model, fallback, role, data, str(schema)], sort_keys=True).encode()).digest()
         if g.pending >= 12:
             raise Failure("AI queue full. Please try again shortly.")
@@ -143,8 +181,13 @@ class Gemini:
                     try:
                         value = await self._generate(role, data, schema, model)
                     except errors.APIError as e:
-                        if os.getenv("TRUST_CLOUD") == "1" and current.get() and e.code in (429, 500, 502, 503, 504):
-                            await asyncio.to_thread(backoff, 300 if exhausted(e.details) else (retry_delay(e.details) or 15))
+                        if cloud:
+                            print("AI provider HTTP", int(e.code or 0), "daily_or_disabled", exhausted(e.details),
+                                  "retry_seconds", retry_delay(e.details),flush=True)
+                            if e.code == 429:
+                                raise await provider_limit(e.details) from None
+                            if current.get() and e.code in (500, 502, 503, 504):
+                                await asyncio.to_thread(backoff, retry_delay(e.details) or 15)
                         if e.code == 429:
                             if exhausted(e.details):
                                 g.blocked, g.reason = time.monotonic() + 300, QUOTA
@@ -154,6 +197,8 @@ class Gemini:
                                 g.blocked, g.reason = time.monotonic() + (delay or 60), LIMIT
                                 raise Failure(LIMIT) from None
                         elif e.code in (404, 503) and fallback and fallback != model and attempt < 2:
+                            if cloud:
+                                print("AI availability fallback",flush=True)
                             model = fallback
                             continue
                         elif e.code in (500, 502, 503, 504) and attempt < 2:
@@ -198,13 +243,16 @@ class Gemini:
         try:
             result = ""
             if os.getenv("TRUST_CLOUD") == "1":
-                from .quota import reserve
-                if not await reserve("ai", 1):
-                    raise Failure("AI usage limit reached. Try again later.")
+                from .quota import ai_guard, Limit
+                try:
+                    await ai_guard(spend=True)
+                except Limit as exc:
+                    raise Failure(str(exc)) from None
+            self.calls += 1
             async with asyncio.timeout(75):
                 stream = await self.client.models.generate_content_stream(
                     model=model,
-                    contents=json.dumps(data),
+                    contents=json.dumps(data, ensure_ascii=False, separators=(",",":")),
                     config=types.GenerateContentConfig(**config),
                 )
                 async for chunk in stream:
@@ -231,6 +279,8 @@ class Gemini:
             ) from None
         finally:
             self.tokens += usage or 0
+            if os.getenv("TRUST_CLOUD") == "1":
+                print("AI stage", getattr(schema,"__name__","text"), "calls",self.calls,"tokens",int(usage or 0),flush=True)
 
     async def student(self, data):
         language = data["language"]

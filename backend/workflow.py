@@ -118,7 +118,15 @@ async def workflow(q, history, emit):
 
     async def analyze(state):
         await emit("stage", "Understanding your question and conversation")
-        p = await ai.ask(ANALYZE + str(languages), context, Plan)
+        draft = None
+        if os.getenv("TRUST_CLOUD") == "1":
+            from .instructions import DRAFT
+            from .models import Draft
+            parsed = await ai.ask(DRAFT + ", ".join(languages), context, Draft)
+            draft = parsed.solution
+            p = Plan.model_validate(parsed.model_dump(exclude={"solution"}))
+        else:
+            p = await ai.ask(ANALYZE + str(languages), context, Plan)
         if p.intent == "debug":
             fragment = p.source_excerpt.strip()
             sources = [q.prompt] + [
@@ -164,7 +172,7 @@ async def workflow(q, history, emit):
                     "Semantic model unavailable · using AI analysis and exact repeat checks",
                 )
         n = {"Easy": 3, "Medium": 5, "Hard": 8}[p.difficulty]
-        return dict(plan=p, n=n)
+        return dict(plan=p, n=n, draft=draft)
 
     async def design(s):
         p, n = s["plan"], s["n"]
@@ -222,6 +230,8 @@ async def workflow(q, history, emit):
             if original:
                 await emit("stage", "Testing your original program before correction")
                 return {**s, "sol": original}
+            if s.get("draft") is not None:
+                return {**s, "sol": s["draft"]}
         await emit(
             "stage",
             "Student Agent · refining solution"
@@ -232,12 +242,22 @@ async def workflow(q, history, emit):
             # The analyst resolved references. Keep source context but avoid asking
             # the programmer to solve every exercise in an earlier list.
             context["history"] = [m for m in history if m.get("intent") != "practice"]
-        sol = await ai.student(dict(context, previous=rounds[-1] if rounds else None))
+        if rounds and os.getenv("TRUST_CLOUD") == "1":
+            previous = rounds[-1]
+            failures = [{k:r.get(k) for k in ("input","expected","actual","error")}
+                        for r in previous.get("rows",[]) if r.get("passed") is False]
+            sol = await ai.student(dict(s["plan"].model_dump(),
+                previous=dict(code=previous["code"],feedback=previous["feedback"],failures=failures)))
+        else:
+            sol = await ai.student(dict(context, previous=rounds[-1] if rounds else None))
         return {**s, "sol": sol}
 
     async def review(s):
         if s.get("interrupted"):
             return {**s, "review": Review(ok=False, feedback=s["interrupted"])}
+        if os.getenv("TRUST_CLOUD") == "1" and s.get("tests") and s["plan"].language in supported:
+            # Review once with actual execution evidence, never mark a skipped review as passing.
+            return {**s, "review":Review(ok=False,feedback="Awaiting execution evidence.")}
         await emit("stage", "Tutor Agent · reviewing code")
         try:
             critique = await ai.tutor(dict(context, solution=s["sol"].model_dump()))
@@ -281,10 +301,10 @@ async def workflow(q, history, emit):
             try:
                 feedback = await ai.tutor(
                     dict(
-                        context,
+                        task=p.task, contract=p.contract, language=p.language,
                         code=s["sol"].code,
-                        review=feedback.feedback,
-                        results=run,
+                        results=[{k:row.get(k) for k in ("input","expected","actual","passed","error")}
+                                 for row in run["rows"]],
                     )
                 )
             except Failure as e:
@@ -320,7 +340,7 @@ async def workflow(q, history, emit):
         rounds.append(
             dict(
                 **s["sol"].model_dump(),
-                review=s["review"].feedback,
+                review=feedback.feedback if os.getenv("TRUST_CLOUD")=="1" else s["review"].feedback,
                 feedback=feedback.feedback,
                 **evidence,
             )
@@ -392,6 +412,7 @@ async def workflow(q, history, emit):
             answer=out.get("answer", ""),
             rounds=rounds,
             tokens=ai.tokens,
+            api_calls=getattr(ai,'calls',0),
             reason=out.get("reason", ""),
         )
     finally:

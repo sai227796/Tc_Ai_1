@@ -79,4 +79,78 @@ async def admit(req, key, browser):
     except ValueError:
         network = "unknown"
     identity.set((sign("browser:"+browser, key), sign("network:"+network, key)))
-    return await reserve("request", 1)
+    from .models import engine
+    await asyncio.to_thread(setup)
+    return await asyncio.to_thread(charge, engine, identity.get(), "request", 1, int(time.time()))
+
+
+class Limit(Exception):
+    def __init__(self, scope, reset=None, status=429):
+        from datetime import datetime, timezone
+        self.status, self.reset = status, reset
+        message = scope
+        if reset:
+            stamp = datetime.fromtimestamp(reset, timezone.utc)
+            message += f" Try again after {stamp:%d %b %Y, %H:%M:%S} UTC."
+        super().__init__(message)
+
+
+def check_ai(engine, keys, now):
+    """Read-only admission check. Atomic charge below still guards every actual request."""
+    if not keys or len(keys) != 2:
+        raise Limit("Browser session unavailable. Reload this page.", status=503)
+    hour = (now//3600+1)*3600
+    day = (now//86400+1)*86400
+    browser, network = (f"ai:{subject}:{hour}" for subject in keys)
+    with engine.connect() as db:
+        rows = db.execute(text("""
+            SELECT bucket,used,expires FROM public_usage WHERE expires>:now AND
+            (bucket IN (:browser,:network,'provider:ai') OR bucket LIKE 'ai:global:%')
+            ORDER BY expires
+        """), dict(now=now,browser=browser,network=network)).all()
+    usage = {bucket:used for bucket,used,_ in rows}
+    blocks = []
+    for bucket, cap, label, reset in zip(
+        (browser,network,f"ai:global:{day}"), limits["ai"],
+        ("browser hourly","network hourly","site daily"), (hour,hour,day)
+    ):
+        if usage.get(bucket,0) >= cap:
+            blocks.append((reset, f"TrustCode {label} AI allowance used ({cap}/{cap})."))
+    total = sum(used for key,used,_ in rows if key.startswith("ai:global:"))
+    for key,used,expires in rows:
+        if key=="provider:ai":
+            blocks.append((expires,"AI provider temporarily unavailable."))
+        if key.startswith("ai:global:") and total>=monthly["ai"]:
+            total -= used
+            if total < monthly["ai"]:
+                blocks.append((expires,"TrustCode rolling AI allowance used."))
+    if blocks:
+        reset, label = max(blocks)
+        raise Limit(label, reset)
+
+
+def cooldown(until):
+    from .models import engine
+    with engine.begin() as db:
+        db.execute(text("""INSERT INTO public_usage(bucket,used,expires)
+            VALUES ('provider:ai',1,:until) ON CONFLICT(bucket) DO UPDATE SET
+            expires=excluded.expires WHERE public_usage.expires < excluded.expires"""),
+            {"until":until})
+
+
+async def ai_guard(spend=False):
+    from .models import engine
+    try:
+        await asyncio.to_thread(setup)
+        now = int(time.time())
+        keys = identity.get()
+        await asyncio.to_thread(check_ai, engine, keys, now)
+        if spend and not await asyncio.to_thread(charge,engine,keys,"ai",1,now):
+            await asyncio.to_thread(check_ai,engine,keys,int(time.time()))
+            raise Limit("AI capacity changed. Please retry.",status=503)
+    except Limit as exc:
+        print("AI admission",exc.status,str(exc),flush=True)
+        raise
+    except Exception:
+        print("AI counter unavailable",flush=True)
+        raise Limit("Usage accounting unavailable. Try again shortly.", status=503) from None
