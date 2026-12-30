@@ -1,3 +1,6 @@
+// Browser errors may contain request headers. Never dump exception details.
+process.on("uncaughtException", () => { console.error("Browser check failed"); process.exit(1); });
+process.on("unhandledRejection", () => { console.error("Browser request failed"); process.exit(1); });
 // Read-only comparison with live history. No fixture routes or model calls.
 import assert from "node:assert/strict";
 import { chromium } from "playwright";

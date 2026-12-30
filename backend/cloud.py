@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import time
 from functools import lru_cache
@@ -15,16 +16,21 @@ scope = ContextVar("scope", default="")
 cookie = "__Host-trust"
 lifetime = 12 * 3600
 
+# Block the exposed test session by authenticated expiry, without storing its cookie.
+REVOKED_EXPIRIES = frozenset({1798677114})
+
 def sign(value, key):
     return hmac.new(key.encode(), value.encode(), hashlib.sha256).hexdigest()
 
 def signed_in(req, key):
     raw = req.cookies.get(cookie, "")
+    if not re.fullmatch(r"[0-9a-f]{32}\.[0-9]{10}\.[0-9a-f]{64}", raw):
+        return False
     token, _, mac = raw.rpartition(".")
     if not key or not token.isascii() or not mac.isascii() or not secrets.compare_digest(sign(token, key), mac):
         return False
     prefix, _, expiry = token.partition(".")
-    if not expiry.isdigit() or int(expiry) <= time.time():
+    if int(expiry) in REVOKED_EXPIRIES or int(expiry) <= time.time():
         return False
     scope.set(prefix + "-")
     return True
@@ -35,13 +41,23 @@ def initialize():
     Base.metadata.create_all(engine)
 
 async def protect(req, next_handler):
+    try:
+        response = await authorize(req, next_handler)
+    except Exception:
+        response = JSONResponse({"detail":"Request failed."},500)
+    response.headers["Cache-Control"] = "private, no-store"
+    if response.status_code == 401 and cookie in req.cookies:
+        response.delete_cookie(cookie, secure=True, httponly=True, samesite="strict")
+    return response
+
+async def authorize(req, next_handler):
     key = os.getenv("DEMO_PASSWORD_SHA256", "")
     origin = req.headers.get("origin")
     if origin and origin != "https://" + req.headers.get("host", ""):
         return JSONResponse({"detail":"Invalid origin"},403)
     if req.url.path == "/api/login" and req.method == "POST":
-        password = (await req.body())[:512]
-        if not key or not secrets.compare_digest(hashlib.sha256(password).hexdigest(),key):
+        password = await req.body()
+        if len(password) > 512 or not key or not secrets.compare_digest(hashlib.sha256(password).hexdigest(),key):
             return JSONResponse({"detail":"Invalid demo password"},401)
         current = req.cookies.get(cookie, "")
         token = secrets.token_hex(16) + "." + str(int(time.time()) + lifetime)
@@ -60,9 +76,7 @@ async def protect(req, next_handler):
             await asyncio.to_thread(initialize)
         except Exception:
             return JSONResponse({"detail":"Database setup failed. Check connection."},503)
-    response = await next_handler(req)
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+    return await next_handler(req)
 
 async def execute(program):
     from vercel import sandbox
@@ -101,7 +115,7 @@ async def execute(program):
                         row["actual"].rstrip()==case.expected.rstrip())
                     return dict(**case.model_dump(),**row,passed=passed)
         except Exception as exc:
-            print("Sandbox failure",type(exc).__name__,getattr(exc,"status_code",None),flush=True)
+            print("Sandbox failure", flush=True)
             return None
     results = await asyncio.gather(*(run_case(c) for c in cases))
     if None in results:

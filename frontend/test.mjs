@@ -1,3 +1,6 @@
+// Browser errors may contain request headers. Never dump exception details.
+process.on("uncaughtException", () => { console.error("Browser check failed"); process.exit(1); });
+process.on("unhandledRejection", () => { console.error("Browser request failed"); process.exit(1); });
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 const browser = await chromium.launch({ channel: "msedge", headless: true });
@@ -6,14 +9,14 @@ try {
   page.setDefaultTimeout(60000);
   const errors = [];
   page.on("response", (r) => {
-    if (r.status() >= 400) console.log(r.status(), r.url());
+    if (r.status() >= 400) console.log(r.status());
   });
   page.on("pageerror", (e) => {
     errors.push(e.message);
-    console.log(e.message);
+    console.log("Browser exception");
   });
   page.on("console", (m) => {
-    if (m.type() === "error") console.log(m.text().slice(0, 250));
+    if (m.type() === "error") console.log("Browser console error");
   });
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("http://127.0.0.1:5173");

@@ -1,3 +1,6 @@
+// Browser errors may contain request headers. Never dump exception details.
+process.on("uncaughtException", () => { console.error("Browser check failed"); process.exit(1); });
+process.on("unhandledRejection", () => { console.error("Browser request failed"); process.exit(1); });
 // Opt-in only. Uses the running backend's API quota and deletes its own test chat.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
@@ -37,7 +40,7 @@ try {
     assert.equal(response.status(),200);
     await button("Send").waitFor({timeout:350000});
     const events = (await page.evaluate(()=>window.chatStream)).split("\n").filter(s=>s.startsWith("data: ")).map(s=>JSON.parse(s.slice(6)));
-    for (const e of events) if (["stage","error"].includes(e.event)) console.log(e.event,e.data);
+    for (const e of events) if (["stage","error"].includes(e.event)) console.log(e.event);
     assert.equal(events.at(-1).event,"done");
     if (id) assert.equal(events.at(-1).data,id);
     id=events.at(-1).data;

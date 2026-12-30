@@ -46,7 +46,7 @@ async def guard(req: Request, call_next):
             while recent and recent[0] < now - 60:
                 recent.popleft()
             if len(recent) >= 30:
-                return JSONResponse({"detail":"Please retry in a minute."},429)
+                return JSONResponse({"detail":"Please retry in a minute."},429,headers={"Cache-Control":"private, no-store"})
             recent.append(now)
         return await cloud.protect(req, call_next)
     if req.method != "GET":
