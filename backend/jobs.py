@@ -300,3 +300,33 @@ async def events(key):
             return
         yield ": pending\n\n"
         await asyncio.sleep(2)
+
+def next_wake(owner=None, key=None):
+    """Elect one wake-up per open slot. Do not depend on repeated delivery of busy messages."""
+    now = int(time.time())
+    with Session.begin() as db:
+        lock(db)
+        sweep(db, now)
+        ctrl = db.get(Control, 1)
+        free = ctrl.capacity - db.query(Job).filter_by(state="running").count()
+        if free <= 0:
+            return
+        pending = db.query(Job).filter_by(state="waiting").order_by(Job.seq).limit(free).all()
+        for job in pending:
+            if owner and (job.owner != owner or job.key != key):
+                continue
+            if job.lease and job.lease.startswith("wake:") and int(job.lease[5:]) > now:
+                continue
+            delay = max(0, ctrl.pause-now, job.ready-now)
+            job.lease = "wake:"+str(now+delay+30)
+            return job.key, delay
+
+
+async def kick(owner=None, key=None):
+    wake = await asyncio.to_thread(next_wake, owner, key)
+    if wake:
+        from vercel.queue import send
+        ticket, delay = wake
+        proof = cloud.sign("worker:"+ticket, os.environ["DEMO_PASSWORD_SHA256"])
+        await send(TOPIC, {"wake":ticket, "proof":proof}, delay=delay or None,
+                   retention=2100, idempotency_key=uuid.uuid4().hex)

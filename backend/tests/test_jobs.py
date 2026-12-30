@@ -96,3 +96,19 @@ def test_detached_work(queue, monkeypatch):
     state = jobs.read(key)
     assert state["partial"]=="Hello" and state["state"]=="done"
     assert state["result"].startswith("owner-")
+
+def test_worker_handoff_and_watchdog(queue):
+    keys = []
+    for i in range(5):
+        cloud.scope.set(f"u{i}-")
+        keys.append(jobs.enqueue(queue))
+    first = jobs.claim()
+    second = jobs.claim()
+    assert jobs.next_wake() is None
+    jobs.save(first[:2],queue,{},"")
+    assert jobs.next_wake("u3-",keys[3]) is None
+    assert jobs.next_wake() == (keys[2],0)
+    assert jobs.next_wake() is None
+    assert jobs.claim()[0] == keys[2]
+    jobs.save(second[:2],queue,{},"")
+    assert jobs.next_wake("u3-",keys[3]) == (keys[3],0)

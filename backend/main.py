@@ -312,4 +312,7 @@ if CLOUD:
     @app.delete("/api/jobs/{key}")
     async def job_status(key: str, request: Request):
         from . import jobs
-        return await asyncio.to_thread(jobs.read, key, request.method == "DELETE")
+        status = await asyncio.to_thread(jobs.read, key, request.method == "DELETE")
+        if status["state"] == "waiting" and status["stages"][-1].endswith(("Position 1","Position 2","Position 3")):
+            await jobs.kick(cloud.scope.get(), key)
+        return status

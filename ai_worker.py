@@ -6,7 +6,7 @@ import os
 from functools import lru_cache
 
 from fastapi import FastAPI, Request, Response
-from vercel.queue import RetryAfter, SanitizedName, accept_and_handle, subscribe
+from vercel.queue import SanitizedName, accept_and_handle, subscribe
 
 logging.disable(logging.CRITICAL)
 os.environ["TRUST_CLOUD"] = "1"
@@ -17,10 +17,9 @@ app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 async def run_job(message: dict[str, str]) -> None:
     from backend import jobs
     claimed = await asyncio.to_thread(jobs.claim)
-    if isinstance(claimed, int):
-        raise RetryAfter(claimed)
-    if claimed and await jobs.perform(claimed):
-        raise RetryAfter(20)
+    if isinstance(claimed, tuple):
+        await jobs.perform(claimed)
+    await jobs.kick()
 
 
 @lru_cache(maxsize=4)
