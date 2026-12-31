@@ -1,3 +1,4 @@
+import { receiveJob } from "./delivery";
 import React, {
   useState as state,
   useEffect as effect,
@@ -80,10 +81,16 @@ function App() {
     input = useRef(),
     bottom = useRef();
   let current = items.find((i) => i.id === id);
-  const refresh = () =>
-    api("history")
-      .then(list)
-      .catch((e) => warn(e.message));
+  const revision = useRef(0);
+  const refresh = async () => {
+    const version = ++revision.current;
+    try {
+      const data = await api("history");
+      if (version === revision.current) list(data);
+    } catch (e) {
+      if (version === revision.current) warn(e.message);
+    }
+  };
   const check = () =>
     api("health")
       .then(status)
@@ -95,7 +102,6 @@ function App() {
       abort.current = new AbortController();
       busy("Resuming your question");
       watchJob(sessionStorage.aiJob, abort.current.signal)
-        .then(async key => { await refresh(); select(key); })
         .catch(e => warn(e.message))
         .finally(() => { busy(""); write(""); });
     }
@@ -133,31 +139,17 @@ function App() {
   }
   async function watchJob(id, signal) {
     sessionStorage.aiJob = id;
-    let retries = 0;
     try {
-      while (true) {
-        const r = await fetch("/api/jobs/" + id, { signal, cache: "no-store" })
-          .catch(e => { if (signal.aborted) throw e; return null; });
-        if ((!r || r.status >= 500) && retries++ < 5) {
-          await new Promise(resolve => setTimeout(resolve, Math.min(12000, 1000 * 2 ** retries)));
-          continue;
-        }
-        if (!r || r.status >= 500) throw Error("Connection lost. Reload to resume.");
-        if (!r.ok) {
-          sessionStorage.removeItem("aiJob");
-          throw Error("Job unavailable or session expired.");
-        }
-        retries = 0;
-        const state = await r.json();
-        track(state.stages);
-        write(state.partial);
-        if (state.state === "done" || state.state === "error") {
-          sessionStorage.removeItem("aiJob");
-          if (state.state === "error") throw Error(state.result);
-          return state.result;
-        }
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      }
+      const { key, history } = await receiveJob(id, signal, (stages, partial) => {
+        track(stages);
+        if (partial !== undefined) write(partial);
+      });
+      signal.throwIfAborted();
+      revision.current++;
+      list(history);
+      select(key);
+      sessionStorage.removeItem("aiJob");
+      return key;
     } finally {
       if (signal.aborted) {
         sessionStorage.removeItem("aiJob");
@@ -190,8 +182,10 @@ function App() {
           data,
         ]) : write((a) => a + data),
       );
-      await refresh();
-      select(key);
+      if (r.status !== 202) {
+        await refresh();
+        select(key);
+      }
       attach(null);
       tests([]);
     } catch (e) {
